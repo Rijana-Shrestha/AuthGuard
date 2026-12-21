@@ -1,10 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
+import { prisma } from "@/lib/prisma";
+import { getPendingRegistrationToken } from "@/lib/security/cookies";
+import { hashPendingRegistrationToken } from "@/lib/security/pending-registration-token";
+
 import {
   resendVerificationOTP,
   EmailOTPRequestLimitError,
-} from "../services/resend-email-otp.service";
+} from "@/services/resend-email-otp.service";
 
 const resendSchema = z.object({
   email: z.string().email().max(254),
@@ -32,23 +36,45 @@ export async function resendEmailOTP(request: Request) {
       );
     }
 
-    await resendVerificationOTP(validation.data.email);
+    const pendingToken = await getPendingRegistrationToken();
+
+    if (pendingToken) {
+      const tokenHash = hashPendingRegistrationToken(pendingToken);
+
+      const pendingRegistration = await prisma.pendingRegistration.findUnique({
+        where: { registrationTokenHash: tokenHash },
+        select: {
+          id: true,
+          email: true,
+          expiresAt: true,
+        },
+      });
+
+      if (
+        pendingRegistration &&
+        pendingRegistration.expiresAt > new Date() &&
+        pendingRegistration.email === validation.data.email.trim().toLowerCase()
+      ) {
+        await resendVerificationOTP(
+          pendingRegistration.id,
+          validation.data.email,
+        );
+      }
+    }
 
     return NextResponse.json(
       {
         message:
-          "If your account requires verification, a new code will be sent shortly.",
+          "If your registration requires verification, a new code will be sent shortly.",
       },
       { status: 200 },
     );
   } catch (error) {
     if (error instanceof EmailOTPRequestLimitError) {
-      const resendError = error as EmailOTPRequestLimitError;
-
       return NextResponse.json(
         {
-          error: resendError.message,
-          retryAfterSeconds: resendError.retryAfterSeconds,
+          error: error.message,
+          retryAfterSeconds: error.retryAfterSeconds,
         },
         { status: 429 },
       );

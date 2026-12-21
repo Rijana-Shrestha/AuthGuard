@@ -1,21 +1,22 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { createSession } from "@/lib/security/session";
-import { setSessionCookie } from "@/lib/security/cookies";
+
+import { prisma } from "@/lib/prisma";
+import { getPendingRegistrationToken } from "@/lib/security/cookies";
+import { hashPendingRegistrationToken } from "@/lib/security/pending-registration-token";
 
 import {
-  verifyUserEmail,
+  verifyPendingRegistrationEmail,
   EmailVerificationError,
 } from "@/services/email-verification.service";
 
 const verificationSchema = z.object({
   email: z.string().email().max(254),
-  otp: z.string().regex(/^\d{6}$/, "Enter a valid six-digit code."),
+  otp: z.string().regex(/^\d{6}$/),
 });
 
 export async function verifyEmail(request: Request) {
   try {
-    // 1. Read the request body.
     let body: unknown;
 
     try {
@@ -27,7 +28,6 @@ export async function verifyEmail(request: Request) {
       );
     }
 
-    // 2. Validate the submitted email and OTP.
     const validation = verificationSchema.safeParse(body);
 
     if (!validation.success) {
@@ -37,32 +37,60 @@ export async function verifyEmail(request: Request) {
       );
     }
 
-    // 3. Verify the email address.
-    const result = await verifyUserEmail(
+    const pendingToken = await getPendingRegistrationToken();
+
+    if (!pendingToken) {
+      return NextResponse.json(
+        {
+          error:
+            "Your registration session has expired. Please register again.",
+        },
+        { status: 401 },
+      );
+    }
+
+    const tokenHash = hashPendingRegistrationToken(pendingToken);
+
+    const pendingRegistration = await prisma.pendingRegistration.findUnique({
+      where: {
+        registrationTokenHash: tokenHash,
+      },
+      select: {
+        id: true,
+        email: true,
+        expiresAt: true,
+      },
+    });
+
+    if (
+      !pendingRegistration ||
+      pendingRegistration.expiresAt <= new Date() ||
+      pendingRegistration.email !== validation.data.email.trim().toLowerCase()
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Your registration session is invalid or expired. Please register again.",
+        },
+        { status: 401 },
+      );
+    }
+
+    const result = await verifyPendingRegistrationEmail(
+      pendingRegistration.id,
       validation.data.email,
       validation.data.otp,
     );
 
-    const PRE_MFA_SESSION_DURATION = 15 * 60 * 1000;
-
-    const session = await createSession(
-      result.userId,
-      request.headers.get("user-agent") ?? undefined,
-      PRE_MFA_SESSION_DURATION,
-    );
-
-    // 4. Return success.
-    const response = NextResponse.json(
+    return NextResponse.json(
       {
-        message: "Email verified successfully!",
+        message:
+          "Email verified successfully. Please set up multi-factor authentication.",
         verified: result.verified,
+        email: result.email,
       },
       { status: 200 },
     );
-
-    await setSessionCookie(session.token, session.expiresAt);
-
-    return response;
   } catch (error) {
     if (error instanceof EmailVerificationError) {
       return NextResponse.json({ error: error.message }, { status: 400 });

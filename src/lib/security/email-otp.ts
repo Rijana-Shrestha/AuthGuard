@@ -8,6 +8,10 @@ const RESEND_COOLDOWN_MS = 60 * 1000;
 const MAX_REQUESTS_PER_HOUR = 5;
 const MAX_REQUESTS_PER_DAY = 10;
 
+export type EmailOTPOwner =
+  | { userId: string }
+  | { pendingRegistrationId: string };
+
 export class EmailOTPRequestLimitError extends Error {
   constructor(
     message: string,
@@ -30,30 +34,47 @@ function hashOTP(otp: string): string {
     .digest("hex");
 }
 
-async function lockUserOTPRequests(
+function getOwnerWhere(owner: EmailOTPOwner) {
+  return "userId" in owner
+    ? { userId: owner.userId }
+    : { pendingRegistrationId: owner.pendingRegistrationId };
+}
+
+function getOwnerLockKey(owner: EmailOTPOwner) {
+  return "userId" in owner
+    ? `user:${owner.userId}`
+    : `pending:${owner.pendingRegistrationId}`;
+}
+
+async function lockOTPRequests(
   tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
-  userId: string,
+  owner: EmailOTPOwner,
 ) {
+  const lockKey = getOwnerLockKey(owner);
+
   await tx.$queryRaw`
     WITH lock_result AS MATERIALIZED (
-      SELECT pg_advisory_xact_lock(hashtext(${userId})::bigint)
+      SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)
     )
     SELECT 1::integer AS locked
     FROM lock_result
   `;
 }
 
-export async function createEmailOTP(userId: string) {
+export async function createEmailOTP(owner: EmailOTPOwner) {
   const otp = randomInt(100000, 1000000).toString();
   const tokenHash = hashOTP(otp);
   const now = new Date();
+
   const expiresAt = new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000);
 
+  const ownerWhere = getOwnerWhere(owner);
+
   const verification = await prisma.$transaction(async (tx) => {
-    await lockUserOTPRequests(tx, userId);
+    await lockOTPRequests(tx, owner);
 
     const latestRequest = await tx.emailOTPRequest.findFirst({
-      where: { userId },
+      where: ownerWhere,
       orderBy: { createdAt: "desc" },
       select: { createdAt: true },
     });
@@ -73,7 +94,7 @@ export async function createEmailOTP(userId: string) {
 
     const hourlyCount = await tx.emailOTPRequest.count({
       where: {
-        userId,
+        ...ownerWhere,
         createdAt: {
           gte: new Date(now.getTime() - 60 * 60 * 1000),
         },
@@ -89,7 +110,7 @@ export async function createEmailOTP(userId: string) {
 
     const dailyCount = await tx.emailOTPRequest.count({
       where: {
-        userId,
+        ...ownerWhere,
         createdAt: {
           gte: new Date(now.getTime() - 24 * 60 * 60 * 1000),
         },
@@ -103,22 +124,19 @@ export async function createEmailOTP(userId: string) {
       );
     }
 
-    // Save the new OTP as inactive until its email is delivered.
     const created = await tx.emailVerification.create({
       data: {
-        userId,
+        ...owner,
         tokenHash,
         expiresAt,
         attempts: 0,
         activatedAt: null,
       },
-      select: {
-        id: true,
-      },
+      select: { id: true },
     });
 
     await tx.emailOTPRequest.create({
-      data: { userId },
+      data: owner,
     });
 
     return created;
@@ -132,44 +150,39 @@ export async function createEmailOTP(userId: string) {
 }
 
 export async function activateEmailOTP(
-  userId: string,
+  owner: EmailOTPOwner,
   verificationId: string,
 ): Promise<boolean> {
   const now = new Date();
+  const ownerWhere = getOwnerWhere(owner);
 
   return prisma.$transaction(async (tx) => {
-    await lockUserOTPRequests(tx, userId);
+    await lockOTPRequests(tx, owner);
 
-    // Activate only a valid, unused candidate OTP.
     const activated = await tx.emailVerification.updateMany({
       where: {
         id: verificationId,
-        userId,
+        ...ownerWhere,
         activatedAt: null,
         usedAt: null,
         expiresAt: { gt: now },
         attempts: { lt: 5 },
       },
-      data: {
-        activatedAt: now,
-      },
+      data: { activatedAt: now },
     });
 
     if (activated.count !== 1) {
       return false;
     }
 
-    // Invalidate older active OTPs only after successful delivery.
     await tx.emailVerification.updateMany({
       where: {
-        userId,
+        ...ownerWhere,
         id: { not: verificationId },
         activatedAt: { not: null },
         usedAt: null,
       },
-      data: {
-        usedAt: now,
-      },
+      data: { usedAt: now },
     });
 
     return true;
@@ -177,18 +190,16 @@ export async function activateEmailOTP(
 }
 
 export async function discardEmailOTP(
-  userId: string,
+  owner: EmailOTPOwner,
   verificationId: string,
 ): Promise<void> {
   await prisma.emailVerification.updateMany({
     where: {
       id: verificationId,
-      userId,
+      ...getOwnerWhere(owner),
       activatedAt: null,
       usedAt: null,
     },
-    data: {
-      usedAt: new Date(),
-    },
+    data: { usedAt: new Date() },
   });
 }

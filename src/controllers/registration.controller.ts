@@ -3,6 +3,8 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 
 import { registrationSchema } from "@/lib/security/validation";
+import { setPendingRegistrationCookie } from "@/lib/security/cookies";
+
 import {
   registerUser as createRegisteredUser,
   RegistrationError,
@@ -19,7 +21,6 @@ const registrationRequestSchema = registrationSchema.extend({
 
 export async function register(request: Request) {
   try {
-    // 1. Read the incoming request.
     let body: unknown;
 
     try {
@@ -31,7 +32,6 @@ export async function register(request: Request) {
       );
     }
 
-    // 2. Validate registration fields.
     const validation = registrationRequestSchema.safeParse(body);
 
     if (!validation.success) {
@@ -46,20 +46,24 @@ export async function register(request: Request) {
 
     const { captcha, ...registrationData } = validation.data;
 
-    // 3. Register the user and send the verification OTP.
     const result = await createRegisteredUser(registrationData, captcha);
 
-    // 4. Return an appropriate response.
+    // Give the browser a restricted registration cookie.
+    await setPendingRegistrationCookie(
+      result.token,
+      result.pendingRegistration.expiresAt,
+    );
+
     return NextResponse.json(
       {
         message: result.emailSent
-          ? "Account created. Please check your email for your verification code."
-          : "Account created, but the verification email could not be sent. Please request another code.",
+          ? "Registration started. Please check your email for your verification code."
+          : "Registration started, but the verification email could not be sent. Please try requesting another code.",
         emailSent: result.emailSent,
-        user: {
-          username: result.user.username,
-          email: result.user.email,
-          accountStatus: result.user.accountStatus,
+        pendingRegistration: {
+          username: result.pendingRegistration.username,
+          email: result.pendingRegistration.email,
+          expiresAt: result.pendingRegistration.expiresAt,
         },
       },
       { status: 201 },
@@ -74,7 +78,10 @@ export async function register(request: Request) {
       error.code === "P2002"
     ) {
       return NextResponse.json(
-        { error: "Username or email is already registered." },
+        {
+          error:
+            "Username or email is already registered or being used in another registration.",
+        },
         { status: 409 },
       );
     }

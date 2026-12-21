@@ -11,11 +11,18 @@ import { sendVerificationOTP } from "@/lib/email";
 
 export { EmailOTPRequestLimitError };
 
-export async function resendVerificationOTP(email: string) {
+export async function resendVerificationOTP(
+  pendingRegistrationId: string,
+  email: string,
+) {
   const normalizedEmail = email.trim().toLowerCase();
 
-  const user = await prisma.user.findUnique({
-    where: { email: normalizedEmail },
+  const pendingRegistration = await prisma.pendingRegistration.findFirst({
+    where: {
+      id: pendingRegistrationId,
+      email: normalizedEmail,
+      expiresAt: { gt: new Date() },
+    },
     select: {
       id: true,
       email: true,
@@ -23,32 +30,32 @@ export async function resendVerificationOTP(email: string) {
     },
   });
 
-  // Do not reveal whether an email address has an account.
-  if (!user || user.emailVerifiedAt) {
+  // Keep the response generic and avoid revealing registration details.
+  if (!pendingRegistration || pendingRegistration.emailVerifiedAt) {
     return { accepted: true };
   }
 
-  // Create an inactive OTP and enforce request limits.
-  const { id, otp } = await createEmailOTP(user.id);
+  const owner = {
+    pendingRegistrationId: pendingRegistration.id,
+  };
+
+  const { id, otp } = await createEmailOTP(owner);
 
   try {
-    // Send the OTP first.
-    await sendVerificationOTP(user.email, otp);
+    await sendVerificationOTP(pendingRegistration.email, otp);
 
-    // Activate it only after successful delivery.
-    const activated = await activateEmailOTP(user.id, id);
+    const activated = await activateEmailOTP(owner, id);
 
     if (!activated) {
-      await discardEmailOTP(user.id, id);
+      await discardEmailOTP(owner, id);
 
       console.error("Resent OTP was delivered but could not be activated.");
     }
   } catch (error) {
-    await discardEmailOTP(user.id, id);
+    await discardEmailOTP(owner, id);
 
     console.error("Verification OTP resend failed:", error);
   }
 
-  // Keep the response generic to protect account privacy.
   return { accepted: true };
 }

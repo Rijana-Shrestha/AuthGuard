@@ -1,7 +1,7 @@
 import "server-only";
 
 import { prisma } from "@/lib/prisma";
-import { encryptSecret } from "@/lib/security/encryption";
+import { encryptSecret, decryptSecret } from "@/lib/security/encryption";
 import { generateMFASetup } from "@/lib/security/mfa";
 
 export class MFASetupError extends Error {
@@ -11,50 +11,77 @@ export class MFASetupError extends Error {
   }
 }
 
-export async function createMFASetup(userId: string) {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
+export async function createMFASetup(pendingRegistrationId: string) {
+  const pendingRegistration = await prisma.pendingRegistration.findFirst({
+    where: {
+      id: pendingRegistrationId,
+      expiresAt: { gt: new Date() },
+    },
     select: {
+      id: true,
       email: true,
       emailVerifiedAt: true,
-      mfaEnabled: true,
+      encryptedMfaSecret: true,
     },
   });
 
-  if (!user || !user.emailVerifiedAt) {
-    throw new MFASetupError("Email verification is required.");
+  if (!pendingRegistration) {
+    throw new MFASetupError(
+      "Your registration session has expired. Please register again.",
+    );
   }
 
-  if (user.mfaEnabled) {
-    throw new MFASetupError("MFA is already enabled for this account.");
+  if (!pendingRegistration.emailVerifiedAt) {
+    throw new MFASetupError("Please verify your email before setting up MFA.");
   }
 
-  const existingSetting = await prisma.mFASetting.findUnique({
-    where: { userId },
-    select: { confirmedAt: true },
-  });
+  let secret: string;
 
-  if (existingSetting?.confirmedAt) {
-    throw new MFASetupError("MFA has already been configured.");
+  if (pendingRegistration.encryptedMfaSecret) {
+    // Reuse the existing secret so refreshing the page does not
+    // invalidate the authenticator app already configured.
+    secret = decryptSecret(pendingRegistration.encryptedMfaSecret);
+  } else {
+    const setup = await generateMFASetup(pendingRegistration.email);
+    const encryptedSecret = encryptSecret(setup.secret);
+
+    // Save only if another request has not already saved a secret.
+    const saved = await prisma.pendingRegistration.updateMany({
+      where: {
+        id: pendingRegistration.id,
+        encryptedMfaSecret: null,
+        emailVerifiedAt: { not: null },
+        expiresAt: { gt: new Date() },
+      },
+      data: {
+        encryptedMfaSecret: encryptedSecret,
+        mfaEncryptionVersion: 1,
+      },
+    });
+
+    if (saved.count === 1) {
+      secret = setup.secret;
+    } else {
+      // Another setup request may have saved the secret first.
+      const latest = await prisma.pendingRegistration.findUnique({
+        where: { id: pendingRegistration.id },
+        select: { encryptedMfaSecret: true },
+      });
+
+      if (!latest?.encryptedMfaSecret) {
+        throw new MFASetupError(
+          "Unable to prepare MFA setup. Please try again.",
+        );
+      }
+
+      secret = decryptSecret(latest.encryptedMfaSecret);
+    }
   }
 
-  const { secret, qrCodeDataUrl } = await generateMFASetup(user.email);
+  const { qrCodeDataUrl } = await generateMFASetup(
+    pendingRegistration.email,
+    secret,
+  );
 
-  const encryptedSecret = encryptSecret(secret);
-
-  await prisma.mFASetting.upsert({
-    where: { userId },
-    create: {
-      userId,
-      encryptedSecret,
-    },
-    update: {
-      encryptedSecret,
-      confirmedAt: null,
-    },
-  });
-
-  return {
-    qrCodeDataUrl,
-  };
+  return { qrCodeDataUrl };
 }

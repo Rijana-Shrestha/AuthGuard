@@ -6,6 +6,8 @@ import { prisma } from "@/lib/prisma";
 import { decryptSecret } from "@/lib/security/encryption";
 import { verifyMFACodeWithStep } from "@/lib/security/mfa";
 
+const SESSION_DURATION_DAYS = 7;
+
 export class MFAVerificationError extends Error {
   constructor(message: string) {
     super(message);
@@ -14,12 +16,13 @@ export class MFAVerificationError extends Error {
 }
 
 export async function confirmMFASetup(
-  userId: string,
-  sessionId: string,
+  pendingRegistrationId: string,
   submittedCode: string,
+  userAgent?: string,
 ): Promise<{
   confirmed: boolean;
   recoveryCodes: string[];
+  sessionToken: string;
   expiresAt: Date;
 }> {
   if (!/^\d{6}$/.test(submittedCode)) {
@@ -28,23 +31,27 @@ export async function confirmMFASetup(
     );
   }
 
-  const setting = await prisma.mFASetting.findUnique({
-    where: { userId },
+  const pendingRegistration = await prisma.pendingRegistration.findFirst({
+    where: {
+      id: pendingRegistrationId,
+      expiresAt: { gt: new Date() },
+      emailVerifiedAt: { not: null },
+    },
   });
 
-  if (!setting) {
+  if (!pendingRegistration) {
+    throw new MFAVerificationError(
+      "Your registration session has expired. Please register again.",
+    );
+  }
+
+  if (!pendingRegistration.encryptedMfaSecret) {
     throw new MFAVerificationError(
       "Please generate your authenticator QR code first.",
     );
   }
 
-  if (setting.confirmedAt) {
-    throw new MFAVerificationError(
-      "MFA is already configured for this account.",
-    );
-  }
-
-  const secret = decryptSecret(setting.encryptedSecret);
+  const secret = decryptSecret(pendingRegistration.encryptedMfaSecret);
 
   const verification = await verifyMFACodeWithStep(secret, submittedCode);
 
@@ -59,71 +66,100 @@ export async function confirmMFASetup(
     randomBytes(8).toString("hex").toUpperCase().match(/.{4}/g)!.join("-"),
   );
 
+  // Generate a new authenticated session token.
+  const sessionToken = randomBytes(32).toString("hex");
+
+  const sessionTokenHash = createHash("sha256")
+    .update(sessionToken)
+    .digest("hex");
+
   const now = new Date();
 
-  const sessionExpiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const expiresAt = new Date(
+    now.getTime() + SESSION_DURATION_DAYS * 24 * 60 * 60 * 1000,
+  );
 
   await prisma.$transaction(async (tx) => {
-    // Activate MFA and record the setup code's time step atomically.
-    const settingUpdate = await tx.mFASetting.updateMany({
+    // Atomically claim the pending registration and prevent
+    // the same setup code from being used more than once.
+    const registrationUpdate = await tx.pendingRegistration.updateMany({
       where: {
-        userId,
-        confirmedAt: null,
+        id: pendingRegistration.id,
+        expiresAt: { gt: now },
+        emailVerifiedAt: { not: null },
+        encryptedMfaSecret: { not: null },
         lastUsedTotpStep: null,
       },
       data: {
+        lastUsedTotpStep: BigInt(verification.timeStep!),
+      },
+    });
+
+    if (registrationUpdate.count !== 1) {
+      throw new MFAVerificationError(
+        "MFA setup has already been completed or this code has already been used.",
+      );
+    }
+
+    // Create the real user account only after MFA succeeds.
+    const user = await tx.user.create({
+      data: {
+        username: pendingRegistration.username,
+        email: pendingRegistration.email,
+        passwordHash: pendingRegistration.passwordHash,
+        emailVerifiedAt: pendingRegistration.emailVerifiedAt,
+        mfaEnabled: true,
+        accountStatus: "ACTIVE",
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    // Save the encrypted authenticator secret.
+    await tx.mFASetting.create({
+      data: {
+        userId: user.id,
+        encryptedSecret: pendingRegistration.encryptedMfaSecret!,
+        encryptionVersion: pendingRegistration.mfaEncryptionVersion,
         confirmedAt: now,
         lastUsedTotpStep: BigInt(verification.timeStep!),
       },
     });
 
-    if (settingUpdate.count !== 1) {
-      throw new MFAVerificationError(
-        "MFA setup has already been completed or the code has already been used.",
-      );
-    }
-
-    const sessionUpdate = await tx.session.updateMany({
-      where: {
-        id: sessionId,
-        userId,
-        revokedAt: null,
-        expiresAt: { gt: now },
-        mfaVerifiedAt: null,
-      },
-      data: {
-        mfaVerifiedAt: now,
-        expiresAt: sessionExpiresAt,
-      },
-    });
-
-    if (sessionUpdate.count !== 1) {
-      throw new MFAVerificationError(
-        "Your session has expired. Please verify your email again.",
-      );
-    }
-
-    await tx.user.update({
-      where: { id: userId },
-      data: {
-        mfaEnabled: true,
-        accountStatus: "ACTIVE",
-      },
-    });
-
+    // Store only hashes of the recovery codes.
     await tx.recoveryCode.createMany({
       data: recoveryCodes.map((code) => ({
-        userId,
+        userId: user.id,
         codeHash: createHash("sha256")
           .update(code.replace(/-/g, ""))
           .digest("hex"),
       })),
+    });
+
+    // Create the fully authenticated session.
+    await tx.session.create({
+      data: {
+        userId: user.id,
+        tokenHash: sessionTokenHash,
+        expiresAt,
+        userAgent,
+        mfaVerifiedAt: now,
+      },
+    });
+
+    // Remove the temporary registration record.
+    await tx.pendingRegistration.delete({
+      where: {
+        id: pendingRegistration.id,
+      },
     });
   });
 
   return {
     confirmed: true,
     recoveryCodes,
-    expiresAt: sessionExpiresAt,
+    sessionToken,
+    expiresAt,
   };
 }

@@ -21,6 +21,7 @@ export async function verifyLoginCredentials(
   password: string,
 ) {
   const normalizedIdentifier = identifier.trim().toLowerCase();
+  const trimmedIdentifier = identifier.trim();
 
   const rateLimit = await consumeRateLimit(
     LOGIN_RATE_LIMIT_SCOPE,
@@ -33,9 +34,10 @@ export async function verifyLoginCredentials(
     );
   }
 
+  // Always check completed accounts first.
   const user = await prisma.user.findFirst({
     where: {
-      OR: [{ email: normalizedIdentifier }, { username: identifier.trim() }],
+      OR: [{ email: normalizedIdentifier }, { username: trimmedIdentifier }],
     },
     select: {
       id: true,
@@ -48,11 +50,59 @@ export async function verifyLoginCredentials(
     },
   });
 
-  if (!user) {
+  // Existing registered user.
+  if (user) {
+    const passwordIsValid = await verifyPassword(user.passwordHash, password);
+
+    if (!passwordIsValid) {
+      throw new LoginError(getFailedLoginMessage(rateLimit.remainingAttempts));
+    }
+
+    await resetRateLimit(LOGIN_RATE_LIMIT_SCOPE, normalizedIdentifier);
+
+    if (!user.emailVerifiedAt) {
+      throw new LoginError("Please verify your email before logging in.");
+    }
+
+    if (!user.mfaEnabled || user.accountStatus !== "ACTIVE") {
+      throw new LoginError(
+        "Your account setup is incomplete. Please contact support.",
+      );
+    }
+
+    return {
+      type: "user" as const,
+      id: user.id,
+      username: user.username,
+      email: user.email,
+    };
+  }
+
+  // No completed account exists. Check for an incomplete registration.
+  const pendingRegistration = await prisma.pendingRegistration.findFirst({
+    where: {
+      OR: [{ email: normalizedIdentifier }, { username: trimmedIdentifier }],
+      expiresAt: { gt: new Date() },
+    },
+    select: {
+      id: true,
+      username: true,
+      email: true,
+      passwordHash: true,
+      emailVerifiedAt: true,
+      expiresAt: true,
+    },
+  });
+
+  if (!pendingRegistration) {
     throw new LoginError(getFailedLoginMessage(rateLimit.remainingAttempts));
   }
 
-  const passwordIsValid = await verifyPassword(user.passwordHash, password);
+  // Verify the same Argon2id password hash used during registration.
+  const passwordIsValid = await verifyPassword(
+    pendingRegistration.passwordHash,
+    password,
+  );
 
   if (!passwordIsValid) {
     throw new LoginError(getFailedLoginMessage(rateLimit.remainingAttempts));
@@ -60,20 +110,16 @@ export async function verifyLoginCredentials(
 
   await resetRateLimit(LOGIN_RATE_LIMIT_SCOPE, normalizedIdentifier);
 
-  if (!user.emailVerifiedAt) {
-    throw new LoginError("Please verify your email before logging in.");
-  }
-
-  if (!user.mfaEnabled || user.accountStatus !== "ACTIVE") {
-    throw new LoginError(
-      "Your account setup is incomplete. Please complete MFA setup.",
-    );
-  }
-
+  // Return restricted registration information only.
+  // The controller will issue a pending-registration cookie,
+  // never a normal authenticated session.
   return {
-    id: user.id,
-    username: user.username,
-    email: user.email,
+    type: "pending-registration" as const,
+    id: pendingRegistration.id,
+    email: pendingRegistration.email,
+    username: pendingRegistration.username,
+    emailVerified: Boolean(pendingRegistration.emailVerifiedAt),
+    expiresAt: pendingRegistration.expiresAt,
   };
 }
 

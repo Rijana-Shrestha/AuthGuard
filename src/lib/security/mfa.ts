@@ -5,9 +5,9 @@ import QRCode from "qrcode";
 
 const MFA_ISSUER = "AuthGuard";
 
-// Generate a new MFA secret and QR code.
-export async function generateMFASetup(email: string) {
-  const secret = generateSecret();
+// Generate a new secret, or reuse an existing one when refreshing setup.
+export async function generateMFASetup(email: string, existingSecret?: string) {
+  const secret = existingSecret ?? generateSecret();
 
   const otpauthUrl = generateURI({
     issuer: MFA_ISSUER,
@@ -49,7 +49,6 @@ export async function verifyMFACodeWithStep(
   };
 }
 
-// Keep the existing function for MFA setup compatibility.
 export async function verifyMFACode(
   secret: string,
   token: string,

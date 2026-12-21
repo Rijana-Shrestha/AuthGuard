@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
 export default function SetupMFAPage() {
@@ -25,7 +25,7 @@ export default function SetupMFAPage() {
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.message || "Could not generate QR code.");
+        throw new Error(result.error || "Could not generate QR code.");
       }
 
       setQrCode(result.qrCodeDataUrl);
@@ -35,6 +35,11 @@ export default function SetupMFAPage() {
       setIsLoading(false);
     }
   }
+
+  // Automatically generate the QR code when the page opens.
+  useEffect(() => {
+    generateQRCode();
+  }, []);
 
   async function confirmMFA(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -54,7 +59,7 @@ export default function SetupMFAPage() {
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.message || "MFA verification failed.");
+        throw new Error(result.error || "MFA verification failed.");
       }
 
       setRecoveryCodes(result.recoveryCodes || []);
@@ -89,16 +94,22 @@ export default function SetupMFAPage() {
         </h1>
 
         <p className="mb-6 text-sm text-slate-600">
-          Protect your AuthGuard account by connecting an authenticator app.
+          Protect your AuthGuard account by connecting an authenticator app. MFA
+          setup is required before accessing your dashboard.
         </p>
 
         {!success && (
           <>
-            {!qrCode ? (
+            {isLoading && !qrCode ? (
+              <div className="py-10 text-center">
+                <p className="text-sm text-slate-600">
+                  Preparing your secure authenticator setup...
+                </p>
+              </div>
+            ) : !qrCode ? (
               <div>
                 <p className="mb-4 text-sm text-slate-700">
-                  First, generate your QR code. Then scan it using Google
-                  Authenticator or Microsoft Authenticator.
+                  We could not generate your QR code. Please try again.
                 </p>
 
                 <button
@@ -107,7 +118,7 @@ export default function SetupMFAPage() {
                   disabled={isLoading}
                   className="w-full rounded-lg bg-blue-700 px-4 py-3 font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
                 >
-                  {isLoading ? "Generating..." : "Generate QR Code"}
+                  {isLoading ? "Generating..." : "Try Again"}
                 </button>
               </div>
             ) : (
@@ -121,8 +132,9 @@ export default function SetupMFAPage() {
                 </div>
 
                 <p className="mb-5 text-center text-sm text-slate-600">
-                  Scan this QR code with your authenticator app. Enter the
-                  six-digit code shown in the app below.
+                  Scan this QR code with Google Authenticator or Microsoft
+                  Authenticator. Then enter the six-digit code shown in your
+                  authenticator app.
                 </p>
 
                 <form onSubmit={confirmMFA}>
@@ -217,7 +229,10 @@ export default function SetupMFAPage() {
         )}
 
         {error && (
-          <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
+          <p
+            role="alert"
+            className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700"
+          >
             {error}
           </p>
         )}

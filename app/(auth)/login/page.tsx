@@ -35,6 +35,15 @@ export default function LoginPage() {
         throw new Error(result.error || "Unable to sign in. Please try again.");
       }
 
+      // Resume an unfinished registration.
+      if (result.registrationPending && result.redirectTo) {
+        setPassword("");
+        router.replace(result.redirectTo);
+        router.refresh();
+        return;
+      }
+
+      // Continue normal login for an existing account.
       if (result.requiresMFA) {
         setPassword("");
         setError("");

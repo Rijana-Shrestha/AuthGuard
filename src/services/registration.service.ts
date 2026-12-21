@@ -9,12 +9,15 @@ import {
   discardEmailOTP,
 } from "@/lib/security/email-otp";
 import { sendVerificationOTP } from "@/lib/email";
+import { createPendingRegistrationToken } from "@/lib/security/pending-registration-token";
 import type { RegistrationInput } from "@/lib/security/validation";
 
 type CaptchaSubmission = {
   token: string;
   selectedImageIds: string[];
 };
+
+const PENDING_REGISTRATION_DURATION_MS = 24 * 60 * 60 * 1000;
 
 export class RegistrationError extends Error {
   constructor(message: string) {
@@ -27,7 +30,7 @@ export async function registerUser(
   input: RegistrationInput,
   captcha: CaptchaSubmission,
 ) {
-  // 1. Verify CAPTCHA before creating the account.
+  // 1. Verify CAPTCHA before processing registration.
   const captchaVerified = await verifyCaptchaChallenge(
     captcha.token,
     captcha.selectedImageIds,
@@ -39,54 +42,115 @@ export async function registerUser(
     );
   }
 
-  // 2. Hash the password using Argon2id.
+  const now = new Date();
+
+  // 2. Remove expired unfinished registrations.
+  await prisma.pendingRegistration.deleteMany({
+    where: {
+      expiresAt: { lte: now },
+    },
+  });
+
+  // 3. Check whether the username or email belongs to an existing user.
+  const existingUser = await prisma.user.findFirst({
+    where: {
+      OR: [{ username: input.username }, { email: input.email }],
+    },
+    select: { id: true },
+  });
+
+  if (existingUser) {
+    throw new RegistrationError("Username or email is already registered.");
+  }
+
+  // 4. Check unfinished registrations too.
+  const existingPending = await prisma.pendingRegistration.findFirst({
+    where: {
+      OR: [{ username: input.username }, { email: input.email }],
+    },
+    select: { id: true },
+  });
+
+  if (existingPending) {
+    throw new RegistrationError(
+      "A registration with this username or email is already in progress. Please log in with your existing password to continue.",
+    );
+  }
+
+  // 5. Hash the password using Argon2id.
   const passwordHash = await hashPassword(input.password);
 
-  // 3. Create a pending user account.
-  const user = await prisma.user.create({
+  // 6. Generate a secure registration token.
+  const { token, tokenHash } = createPendingRegistrationToken();
+
+  const expiresAt = new Date(now.getTime() + PENDING_REGISTRATION_DURATION_MS);
+
+  // 7. Create an unfinished registration, not an active User.
+  const pendingRegistration = await prisma.pendingRegistration.create({
     data: {
       username: input.username,
       email: input.email,
       passwordHash,
-      accountStatus: "PENDING",
-      mfaEnabled: false,
+      registrationTokenHash: tokenHash,
+      expiresAt,
     },
     select: {
       id: true,
       username: true,
       email: true,
-      accountStatus: true,
-      createdAt: true,
+      expiresAt: true,
     },
   });
 
-  // 4. Create an inactive OTP.
-  const { id, otp } = await createEmailOTP(user.id);
+  // 8. Create an inactive OTP for this pending registration.
+  let otpRecord: Awaited<ReturnType<typeof createEmailOTP>>;
+
+  try {
+    otpRecord = await createEmailOTP({
+      pendingRegistrationId: pendingRegistration.id,
+    });
+  } catch (error) {
+    await prisma.pendingRegistration.delete({
+      where: { id: pendingRegistration.id },
+    });
+
+    throw error;
+  }
 
   let emailSent = false;
 
   try {
-    // 5. Send the OTP email.
-    await sendVerificationOTP(user.email, otp);
+    // 9. Send the verification email.
+    await sendVerificationOTP(pendingRegistration.email, otpRecord.otp);
 
-    // 6. Activate the OTP only after successful email delivery.
-    emailSent = await activateEmailOTP(user.id, id);
+    // 10. Activate the OTP only after successful delivery.
+    emailSent = await activateEmailOTP(
+      { pendingRegistrationId: pendingRegistration.id },
+      otpRecord.id,
+    );
 
     if (!emailSent) {
-      await discardEmailOTP(user.id, id);
+      await discardEmailOTP(
+        { pendingRegistrationId: pendingRegistration.id },
+        otpRecord.id,
+      );
+
       console.error(
         "Verification OTP was delivered but could not be activated.",
       );
     }
   } catch (error) {
-    // Keep an undelivered OTP unusable.
-    await discardEmailOTP(user.id, id);
+    await discardEmailOTP(
+      { pendingRegistrationId: pendingRegistration.id },
+      otpRecord.id,
+    );
 
-    console.error("Verification email could not be sent or activated:", error);
+    console.error("Verification email could not be sent:", error);
   }
 
   return {
-    user,
+    pendingRegistration,
     emailSent,
+    token,
   };
 }

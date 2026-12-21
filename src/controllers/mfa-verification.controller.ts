@@ -1,8 +1,15 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { getSession } from "@/lib/security/session";
-import { getSessionToken, setSessionCookie } from "@/lib/security/cookies";
+import { prisma } from "@/lib/prisma";
+
+import {
+  getPendingRegistrationToken,
+  setSessionCookie,
+  clearPendingRegistrationCookie,
+} from "@/lib/security/cookies";
+
+import { hashPendingRegistrationToken } from "@/lib/security/pending-registration-token";
 
 import {
   confirmMFASetup,
@@ -15,33 +22,41 @@ const confirmationSchema = z.object({
 
 export async function verifyMFASetup(request: Request) {
   try {
-    // 1. Retrieve the pre-MFA session.
-    const token = await getSessionToken();
+    // 1. Retrieve the restricted registration cookie.
+    const token = await getPendingRegistrationToken();
 
     if (!token) {
       return NextResponse.json(
-        { error: "Please verify your email first." },
+        { error: "Please verify your email before setting up MFA." },
         { status: 401 },
       );
     }
 
-    const session = await getSession(token);
+    // 2. Validate the registration token.
+    const tokenHash = hashPendingRegistrationToken(token);
 
-    if (!session || !session.user.emailVerifiedAt) {
+    const pendingRegistration = await prisma.pendingRegistration.findFirst({
+      where: {
+        registrationTokenHash: tokenHash,
+        expiresAt: { gt: new Date() },
+        emailVerifiedAt: { not: null },
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    if (!pendingRegistration) {
       return NextResponse.json(
-        { error: "Your session is invalid or expired." },
+        {
+          error:
+            "Your registration session is invalid or expired. Please register again.",
+        },
         { status: 401 },
       );
     }
 
-    if (session.user.mfaEnabled) {
-      return NextResponse.json(
-        { error: "MFA is already enabled for your account." },
-        { status: 400 },
-      );
-    }
-
-    // 2. Validate the submitted authenticator code.
+    // 3. Validate the submitted authenticator code.
     let body: unknown;
 
     try {
@@ -62,20 +77,24 @@ export async function verifyMFASetup(request: Request) {
       );
     }
 
-    // 3. Confirm MFA and generate recovery codes.
+    // 4. Create the account and authenticated session only
+    // after successful MFA verification.
     const result = await confirmMFASetup(
-      session.user.id,
-      session.id,
+      pendingRegistration.id,
       validation.data.code,
+      request.headers.get("user-agent") ?? undefined,
     );
 
-    // 4. Extend the browser cookie to match the database session.
-    await setSessionCookie(token, result.expiresAt);
+    // 5. Issue the authenticated session cookie.
+    await setSessionCookie(result.sessionToken, result.expiresAt);
 
-    // 5. Return recovery codes once.
+    // 6. Remove the temporary registration cookie.
+    await clearPendingRegistrationCookie();
+
+    // 7. Return recovery codes once.
     return NextResponse.json(
       {
-        message: "Authenticator app successfully configured!",
+        message: "Your account has been created and MFA is enabled!",
         confirmed: result.confirmed,
         recoveryCodes: result.recoveryCodes,
       },

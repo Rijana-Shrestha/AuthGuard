@@ -24,7 +24,11 @@ export class EmailVerificationError extends Error {
   }
 }
 
-export async function verifyUserEmail(email: string, submittedOTP: string) {
+export async function verifyPendingRegistrationEmail(
+  pendingRegistrationId: string,
+  email: string,
+  submittedOTP: string,
+) {
   if (!/^\d{6}$/.test(submittedOTP)) {
     throw new EmailVerificationError(
       "Please enter a valid six-digit verification code.",
@@ -36,19 +40,23 @@ export async function verifyUserEmail(email: string, submittedOTP: string) {
   const now = new Date();
 
   const result = await prisma.$transaction(async (tx) => {
-    const user = await tx.user.findUnique({
-      where: { email: normalizedEmail },
+    const pendingRegistration = await tx.pendingRegistration.findFirst({
+      where: {
+        id: pendingRegistrationId,
+        email: normalizedEmail,
+        expiresAt: { gt: now },
+      },
       select: {
         id: true,
         emailVerifiedAt: true,
       },
     });
 
-    if (!user) {
+    if (!pendingRegistration) {
       return { success: false as const, reason: "INVALID" as const };
     }
 
-    if (user.emailVerifiedAt) {
+    if (pendingRegistration.emailVerifiedAt) {
       return {
         success: false as const,
         reason: "ALREADY_VERIFIED" as const,
@@ -58,7 +66,7 @@ export async function verifyUserEmail(email: string, submittedOTP: string) {
     // Only successfully delivered and activated OTPs are eligible.
     const verification = await tx.emailVerification.findFirst({
       where: {
-        userId: user.id,
+        pendingRegistrationId: pendingRegistration.id,
         activatedAt: { not: null },
         usedAt: null,
         expiresAt: { gt: now },
@@ -75,6 +83,7 @@ export async function verifyUserEmail(email: string, submittedOTP: string) {
       const attemptUpdate = await tx.emailVerification.updateMany({
         where: {
           id: verification.id,
+          pendingRegistrationId: pendingRegistration.id,
           activatedAt: { not: null },
           usedAt: null,
           expiresAt: { gt: now },
@@ -96,6 +105,7 @@ export async function verifyUserEmail(email: string, submittedOTP: string) {
     const consumed = await tx.emailVerification.updateMany({
       where: {
         id: verification.id,
+        pendingRegistrationId: pendingRegistration.id,
         tokenHash,
         activatedAt: { not: null },
         usedAt: null,
@@ -111,25 +121,22 @@ export async function verifyUserEmail(email: string, submittedOTP: string) {
       return { success: false as const, reason: "EXPIRED" as const };
     }
 
-    // Mark the email verified in the same transaction.
-    await tx.user.update({
-      where: { id: user.id },
+    // Verify the pending registration's email.
+    await tx.pendingRegistration.update({
+      where: { id: pendingRegistration.id },
       data: {
         emailVerifiedAt: now,
       },
     });
 
-    return {
-      success: true as const,
-      userId: user.id,
-    };
+    return { success: true as const };
   });
 
   if (!result.success) {
     switch (result.reason) {
       case "INVALID":
         throw new EmailVerificationError(
-          "Invalid email address or verification code.",
+          "Invalid registration or verification code.",
         );
 
       case "ALREADY_VERIFIED":
@@ -152,6 +159,5 @@ export async function verifyUserEmail(email: string, submittedOTP: string) {
   return {
     verified: true,
     email: normalizedEmail,
-    userId: result.userId,
   };
 }
