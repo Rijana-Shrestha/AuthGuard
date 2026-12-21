@@ -11,6 +11,22 @@ export const passwordSchema = z
     "Password cannot contain only spaces.",
   )
   .refine(
+    (password) => /[A-Z]/.test(password),
+    "Password must contain at least one uppercase letter.",
+  )
+  .refine(
+    (password) => /[a-z]/.test(password),
+    "Password must contain at least one lowercase letter.",
+  )
+  .refine(
+    (password) => /[0-9]/.test(password),
+    "Password must contain at least one number.",
+  )
+  .refine(
+    (password) => /[^A-Za-z0-9]/.test(password),
+    "Password must contain at least one special character.",
+  )
+  .refine(
     (password) => !isCommonPassword(password),
     "This password is too common. Please choose a stronger password.",
   );

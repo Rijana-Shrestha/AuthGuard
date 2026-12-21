@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams, useRouter } from "next/navigation";
 import { Suspense, useEffect, useState, type FormEvent } from "react";
 
 type VerificationResponse = {
@@ -31,8 +31,11 @@ export default function VerifyEmailPage() {
 }
 
 function VerifyEmailForm() {
+  const router = useRouter();
   const searchParams = useSearchParams();
+
   const emailFromUrl = searchParams.get("email") || "";
+  const emailSentFromUrl = searchParams.get("emailSent");
 
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
@@ -45,30 +48,35 @@ function VerifyEmailForm() {
   const [isResending, setIsResending] = useState(false);
   const [retryAfter, setRetryAfter] = useState(0);
 
-  // Automatically fill the email from the registration URL.
   useEffect(() => {
     setEmail(emailFromUrl);
   }, [emailFromUrl]);
 
-  // Cooldown countdown.
   useEffect(() => {
     if (retryAfter <= 0) return;
 
-    const timer = window.setInterval(() => {
+    const timer = window.setTimeout(() => {
       setRetryAfter((current) => Math.max(current - 1, 0));
     }, 1000);
 
-    return () => window.clearInterval(timer);
-  }, [retryAfter > 0]);
+    return () => window.clearTimeout(timer);
+  }, [retryAfter]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
     setError("");
     setSuccess("");
+    setResendMessage("");
+    setResendError("");
 
     if (!/^\d{6}$/.test(otp)) {
       setError("Please enter a valid six-digit verification code.");
+      return;
+    }
+
+    if (!email.trim()) {
+      setError("Please enter your email address.");
       return;
     }
 
@@ -77,26 +85,23 @@ function VerifyEmailForm() {
     try {
       const response = await fetch("/api/auth/verify-email", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ email, otp }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim(), otp }),
       });
 
       const result: VerificationResponse = await response.json();
 
-      if (!response.ok) {
-        setError(result.error || "Email verification failed.");
+      if (!response.ok || result.verified !== true) {
+        setError(
+          result.error || "Email verification failed. Please try again.",
+        );
         return;
       }
 
-      setSuccess(
-        result.message || "Your email has been verified successfully.",
-      );
-
+      setSuccess("Email verified successfully! Redirecting to MFA setup...");
       setOtp("");
-      setResendMessage("");
-      setResendError("");
+
+      router.replace("/setup-mfa");
     } catch {
       setError("Unable to connect to the server. Please try again.");
     } finally {
@@ -107,8 +112,9 @@ function VerifyEmailForm() {
   async function handleResendOTP() {
     setResendMessage("");
     setResendError("");
+    setError("");
 
-    if (!email) {
+    if (!email.trim()) {
       setResendError("Please enter your email address first.");
       return;
     }
@@ -118,10 +124,8 @@ function VerifyEmailForm() {
     try {
       const response = await fetch("/api/auth/resend-otp", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ email }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim() }),
       });
 
       const result: ResendResponse = await response.json();
@@ -175,17 +179,26 @@ function VerifyEmailForm() {
           </p>
         </div>
 
+        {emailSentFromUrl === "false" && !success && (
+          <div
+            role="alert"
+            className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-800"
+          >
+            Your account has been created, but the verification email could not
+            be sent. Please check your email address and try requesting a new
+            verification code.
+          </div>
+        )}
+
         {success ? (
           <div
             role="status"
             className="mt-7 rounded-xl border border-green-200 bg-green-50 p-5"
           >
             <p className="font-semibold text-green-900">✓ Email verified!</p>
-
             <p className="mt-2 text-sm text-green-800">{success}</p>
-
             <p className="mt-3 text-sm text-green-800">
-              Your next step will be setting up multi-factor authentication.
+              Your next step is setting up multi-factor authentication.
             </p>
           </div>
         ) : (
@@ -197,7 +210,6 @@ function VerifyEmailForm() {
               >
                 Email address
               </label>
-
               <input
                 id="email"
                 type="email"
@@ -218,7 +230,6 @@ function VerifyEmailForm() {
               >
                 Six-digit verification code
               </label>
-
               <input
                 id="otp"
                 type="text"
@@ -234,7 +245,6 @@ function VerifyEmailForm() {
                 placeholder="000000"
                 className="w-full rounded-lg border border-slate-300 px-4 py-3 text-center text-2xl font-semibold tracking-[0.5em] outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
               />
-
               <p className="mt-2 text-xs text-slate-500">
                 Your code expires after five minutes.
               </p>

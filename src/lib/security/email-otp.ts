@@ -4,8 +4,6 @@ import { createHmac, randomInt } from "crypto";
 import { prisma } from "@/lib/prisma";
 
 const OTP_EXPIRY_MINUTES = 5;
-const MAX_OTP_ATTEMPTS = 5;
-
 const RESEND_COOLDOWN_MS = 60 * 1000;
 const MAX_REQUESTS_PER_HOUR = 5;
 const MAX_REQUESTS_PER_DAY = 10;
@@ -32,18 +30,27 @@ function hashOTP(otp: string): string {
     .digest("hex");
 }
 
+async function lockUserOTPRequests(
+  tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
+  userId: string,
+) {
+  await tx.$queryRaw`
+    WITH lock_result AS MATERIALIZED (
+      SELECT pg_advisory_xact_lock(hashtext(${userId})::bigint)
+    )
+    SELECT 1::integer AS locked
+    FROM lock_result
+  `;
+}
+
 export async function createEmailOTP(userId: string) {
   const otp = randomInt(100000, 1000000).toString();
   const tokenHash = hashOTP(otp);
   const now = new Date();
-
   const expiresAt = new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000);
 
-  await prisma.$transaction(async (tx) => {
-    // Serialize OTP requests for this user.
-    await tx.$queryRaw`
-      SELECT pg_advisory_xact_lock(hashtext(${userId})::bigint)
-    `;
+  const verification = await prisma.$transaction(async (tx) => {
+    await lockUserOTPRequests(tx, userId);
 
     const latestRequest = await tx.emailOTPRequest.findFirst({
       where: { userId },
@@ -51,7 +58,6 @@ export async function createEmailOTP(userId: string) {
       select: { createdAt: true },
     });
 
-    // Enforce the 60-second resend cooldown.
     if (latestRequest) {
       const elapsed = now.getTime() - latestRequest.createdAt.getTime();
 
@@ -65,7 +71,6 @@ export async function createEmailOTP(userId: string) {
       }
     }
 
-    // Count requests within the last hour.
     const hourlyCount = await tx.emailOTPRequest.count({
       where: {
         userId,
@@ -82,7 +87,6 @@ export async function createEmailOTP(userId: string) {
       );
     }
 
-    // Count requests within the last 24 hours.
     const dailyCount = await tx.emailOTPRequest.count({
       where: {
         userId,
@@ -99,10 +103,68 @@ export async function createEmailOTP(userId: string) {
       );
     }
 
-    // Invalidate any previous unused OTP.
+    // Save the new OTP as inactive until its email is delivered.
+    const created = await tx.emailVerification.create({
+      data: {
+        userId,
+        tokenHash,
+        expiresAt,
+        attempts: 0,
+        activatedAt: null,
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    await tx.emailOTPRequest.create({
+      data: { userId },
+    });
+
+    return created;
+  });
+
+  return {
+    id: verification.id,
+    otp,
+    expiresAt,
+  };
+}
+
+export async function activateEmailOTP(
+  userId: string,
+  verificationId: string,
+): Promise<boolean> {
+  const now = new Date();
+
+  return prisma.$transaction(async (tx) => {
+    await lockUserOTPRequests(tx, userId);
+
+    // Activate only a valid, unused candidate OTP.
+    const activated = await tx.emailVerification.updateMany({
+      where: {
+        id: verificationId,
+        userId,
+        activatedAt: null,
+        usedAt: null,
+        expiresAt: { gt: now },
+        attempts: { lt: 5 },
+      },
+      data: {
+        activatedAt: now,
+      },
+    });
+
+    if (activated.count !== 1) {
+      return false;
+    }
+
+    // Invalidate older active OTPs only after successful delivery.
     await tx.emailVerification.updateMany({
       where: {
         userId,
+        id: { not: verificationId },
+        activatedAt: { not: null },
         usedAt: null,
       },
       data: {
@@ -110,82 +172,23 @@ export async function createEmailOTP(userId: string) {
       },
     });
 
-    // Store the new OTP hash and expiry.
-    await tx.emailVerification.create({
-      data: {
-        userId,
-        tokenHash,
-        expiresAt,
-        attempts: 0,
-      },
-    });
-
-    // Record this request for future rate-limit checks.
-    await tx.emailOTPRequest.create({
-      data: { userId },
-    });
+    return true;
   });
-
-  return { otp, expiresAt };
 }
 
-export async function verifyEmailOTP(
+export async function discardEmailOTP(
   userId: string,
-  submittedOTP: string,
-): Promise<boolean> {
-  if (!/^\d{6}$/.test(submittedOTP)) {
-    return false;
-  }
-
-  const tokenHash = hashOTP(submittedOTP);
-  const now = new Date();
-
-  const verification = await prisma.emailVerification.findFirst({
+  verificationId: string,
+): Promise<void> {
+  await prisma.emailVerification.updateMany({
     where: {
+      id: verificationId,
       userId,
+      activatedAt: null,
       usedAt: null,
-      expiresAt: { gt: now },
-      attempts: { lt: MAX_OTP_ATTEMPTS },
-    },
-    orderBy: { createdAt: "desc" },
-    select: {
-      id: true,
-      tokenHash: true,
-    },
-  });
-
-  if (!verification) {
-    return false;
-  }
-
-  if (verification.tokenHash !== tokenHash) {
-    await prisma.emailVerification.updateMany({
-      where: {
-        id: verification.id,
-        usedAt: null,
-        expiresAt: { gt: now },
-        attempts: { lt: MAX_OTP_ATTEMPTS },
-      },
-      data: {
-        attempts: { increment: 1 },
-      },
-    });
-
-    return false;
-  }
-
-  const result = await prisma.emailVerification.updateMany({
-    where: {
-      id: verification.id,
-      tokenHash,
-      usedAt: null,
-      expiresAt: { gt: now },
-      attempts: { lt: MAX_OTP_ATTEMPTS },
     },
     data: {
-      usedAt: now,
+      usedAt: new Date(),
     },
   });
-
-  return result.count === 1;
 }

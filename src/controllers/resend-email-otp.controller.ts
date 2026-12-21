@@ -4,7 +4,7 @@ import { z } from "zod";
 import {
   resendVerificationOTP,
   EmailOTPRequestLimitError,
-} from "../services/resend-email-otp-service";
+} from "../services/resend-email-otp.service";
 
 const resendSchema = z.object({
   email: z.string().email().max(254),

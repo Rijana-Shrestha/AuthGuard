@@ -1,72 +1,50 @@
-import { isCommonPassword } from "./common-passwords";
-
 export type PasswordStrength = {
   score: number;
-  label: "Very Weak" | "Weak" | "Strong" | "Very Strong";
+  label: string;
   feedback: string[];
 };
 
 export function evaluatePasswordStrength(password: string): PasswordStrength {
-  if (!password) {
-    return {
-      score: 0,
-      label: "Very Weak",
-      feedback: [],
-    };
-  }
+  const checks = [
+    {
+      passed: password.length >= 12,
+      message: "Use at least 12 characters.",
+    },
+    {
+      passed: /[A-Z]/.test(password),
+      message: "Add at least one uppercase letter (A-Z).",
+    },
+    {
+      passed: /[a-z]/.test(password),
+      message: "Add at least one lowercase letter (a-z).",
+    },
+    {
+      passed: /[0-9]/.test(password),
+      message: "Add at least one number (0-9).",
+    },
+    {
+      passed: /[^A-Za-z0-9]/.test(password),
+      message: "Add at least one special character (!@#$...).",
+    },
+  ];
 
-  let score = 0;
-  const feedback: string[] = [];
+  const score = checks.filter((check) => check.passed).length;
 
-  // Password length
-  if (password.length >= 12) score++;
-  if (password.length >= 16) score++;
-  if (password.length >= 20) score++;
+  let label = "Very Weak";
 
-  // Character variety
-  const characterTypes = [
-    /[a-z]/.test(password),
-    /[A-Z]/.test(password),
-    /[0-9]/.test(password),
-    /[^a-zA-Z0-9]/.test(password),
-  ].filter(Boolean).length;
-
-  if (characterTypes >= 3) score++;
-
-  // Predictable patterns
-  if (/(.)\1{2,}/.test(password)) {
-    score--;
-    feedback.push("Avoid repeating the same character.");
-  }
-
-  if (
-    /(0123|1234|2345|3456|4567|5678|6789|abcd|bcde|cdef|qwerty)/i.test(password)
-  ) {
-    score--;
-    feedback.push("Avoid predictable sequences.");
-  }
-
-  // Common passwords
-  if (isCommonPassword(password)) {
-    score = 0;
-    feedback.push("This password is too common.");
-  }
-
-  score = Math.max(0, Math.min(3, score));
-
-  const labels = ["Very Weak", "Weak", "Strong", "Very Strong"] as const;
-
-  if (password.length < 12) {
-    feedback.push("Use at least 12 characters.");
-  }
-
-  if (password.length >= 12 && feedback.length === 0) {
-    feedback.push("Good password choice.");
+  if (score === 5) {
+    label = "Strong";
+  } else if (score >= 3) {
+    label = "Moderate";
+  } else if (score >= 1) {
+    label = "Weak";
   }
 
   return {
     score,
-    label: labels[score],
-    feedback,
+    label,
+    feedback: checks
+      .filter((check) => !check.passed)
+      .map((check) => check.message),
   };
 }

@@ -49,12 +49,17 @@ export async function verifyUserEmail(email: string, submittedOTP: string) {
     }
 
     if (user.emailVerifiedAt) {
-      return { success: false as const, reason: "ALREADY_VERIFIED" as const };
+      return {
+        success: false as const,
+        reason: "ALREADY_VERIFIED" as const,
+      };
     }
 
+    // Only successfully delivered and activated OTPs are eligible.
     const verification = await tx.emailVerification.findFirst({
       where: {
         userId: user.id,
+        activatedAt: { not: null },
         usedAt: null,
         expiresAt: { gt: now },
         attempts: { lt: MAX_OTP_ATTEMPTS },
@@ -70,6 +75,7 @@ export async function verifyUserEmail(email: string, submittedOTP: string) {
       const attemptUpdate = await tx.emailVerification.updateMany({
         where: {
           id: verification.id,
+          activatedAt: { not: null },
           usedAt: null,
           expiresAt: { gt: now },
           attempts: { lt: MAX_OTP_ATTEMPTS },
@@ -91,6 +97,7 @@ export async function verifyUserEmail(email: string, submittedOTP: string) {
       where: {
         id: verification.id,
         tokenHash,
+        activatedAt: { not: null },
         usedAt: null,
         expiresAt: { gt: now },
         attempts: { lt: MAX_OTP_ATTEMPTS },
@@ -112,10 +119,12 @@ export async function verifyUserEmail(email: string, submittedOTP: string) {
       },
     });
 
-    return { success: true as const };
+    return {
+      success: true as const,
+      userId: user.id,
+    };
   });
 
-  // Throw errors only after the transaction commits.
   if (!result.success) {
     switch (result.reason) {
       case "INVALID":
@@ -143,5 +152,6 @@ export async function verifyUserEmail(email: string, submittedOTP: string) {
   return {
     verified: true,
     email: normalizedEmail,
+    userId: result.userId,
   };
 }

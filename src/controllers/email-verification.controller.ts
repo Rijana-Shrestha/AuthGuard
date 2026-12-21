@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { createSession } from "@/lib/security/session";
+import { setSessionCookie } from "@/lib/security/cookies";
 
 import {
   verifyUserEmail,
@@ -41,14 +43,26 @@ export async function verifyEmail(request: Request) {
       validation.data.otp,
     );
 
+    const PRE_MFA_SESSION_DURATION = 15 * 60 * 1000;
+
+    const session = await createSession(
+      result.userId,
+      request.headers.get("user-agent") ?? undefined,
+      PRE_MFA_SESSION_DURATION,
+    );
+
     // 4. Return success.
-    return NextResponse.json(
+    const response = NextResponse.json(
       {
         message: "Email verified successfully!",
         verified: result.verified,
       },
       { status: 200 },
     );
+
+    await setSessionCookie(session.token, session.expiresAt);
+
+    return response;
   } catch (error) {
     if (error instanceof EmailVerificationError) {
       return NextResponse.json({ error: error.message }, { status: 400 });

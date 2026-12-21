@@ -47,6 +47,7 @@ model MFASetting {
   encryptedSecret   String
   encryptionVersion Int      @default(1)
   confirmedAt       DateTime?
+  lastUsedTotpStep  BigInt?
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
@@ -66,14 +67,15 @@ model RecoveryCode {
 }
 
 model Session {
-  id        String   @id @default(uuid())
-  userId    String
-  tokenHash String   @unique
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-  revokedAt DateTime?
-  userAgent String?
-  ipAddress String?
+  id            String    @id @default(uuid())
+  userId        String
+  tokenHash     String    @unique
+  expiresAt     DateTime
+  createdAt     DateTime  @default(now())
+  revokedAt     DateTime?
+  userAgent     String?
+  ipAddress     String?
+  mfaVerifiedAt DateTime?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -81,13 +83,14 @@ model Session {
 }
 
 model EmailVerification {
-  id        String   @id @default(uuid())
-  userId    String
-  tokenHash String   @unique
-  expiresAt DateTime
-  usedAt    DateTime?
-  attempts Int @default(0)
-  createdAt DateTime @default(now())
+  id          String    @id @default(uuid())
+  userId      String
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  usedAt      DateTime?
+  activatedAt DateTime?
+  attempts    Int       @default(0)
+  createdAt   DateTime  @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -143,4 +146,16 @@ model EmailOTPRequest {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+
+model LoginRateLimit {
+  id              String   @id @default(uuid())
+  key             String   @unique
+  attempts        Int      @default(0)
+  windowStartedAt DateTime @default(now())
+  blockedUntil    DateTime?
+  updatedAt       DateTime @updatedAt
+
+  @@index([blockedUntil])
 }

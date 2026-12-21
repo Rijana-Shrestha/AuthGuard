@@ -5,7 +5,8 @@ import { hashPassword } from "@/lib/security/password";
 import { verifyCaptchaChallenge } from "@/lib/security/captcha";
 import {
   createEmailOTP,
-  EmailOTPRequestLimitError,
+  activateEmailOTP,
+  discardEmailOTP,
 } from "@/lib/security/email-otp";
 import { sendVerificationOTP } from "@/lib/email";
 import type { RegistrationInput } from "@/lib/security/validation";
@@ -59,20 +60,31 @@ export async function registerUser(
     },
   });
 
-  // 4. Generate and save the email verification OTP.
-  const { otp } = await createEmailOTP(user.id);
+  // 4. Create an inactive OTP.
+  const { id, otp } = await createEmailOTP(user.id);
 
-  // 5. Send the OTP using Resend.
   let emailSent = false;
 
   try {
+    // 5. Send the OTP email.
     await sendVerificationOTP(user.email, otp);
-    emailSent = true;
+
+    // 6. Activate the OTP only after successful email delivery.
+    emailSent = await activateEmailOTP(user.id, id);
+
+    if (!emailSent) {
+      await discardEmailOTP(user.id, id);
+      console.error(
+        "Verification OTP was delivered but could not be activated.",
+      );
+    }
   } catch (error) {
-    console.error("Verification email could not be sent:", error);
+    // Keep an undelivered OTP unusable.
+    await discardEmailOTP(user.id, id);
+
+    console.error("Verification email could not be sent or activated:", error);
   }
 
-  // 6. Return the account and email delivery status.
   return {
     user,
     emailSent,

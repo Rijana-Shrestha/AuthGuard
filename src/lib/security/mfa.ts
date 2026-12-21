@@ -1,11 +1,11 @@
-import { generateSecret, generateURI, verify } from "otplib";
+import "server-only";
 
+import { generateSecret, generateURI, verify } from "otplib";
 import QRCode from "qrcode";
 
-// Application name shown in authenticator apps
-const MFA_ISSUER = "Secure Auth";
+const MFA_ISSUER = "AuthGuard";
 
-// Generate a new MFA secret and QR code
+// Generate a new MFA secret and QR code.
 export async function generateMFASetup(email: string) {
   const secret = generateSecret();
 
@@ -23,13 +23,13 @@ export async function generateMFASetup(email: string) {
   };
 }
 
-// Verify a six-digit authenticator code
-export async function verifyMFACode(
+// Verify a code and return its matching time step.
+export async function verifyMFACodeWithStep(
   secret: string,
   token: string,
-): Promise<boolean> {
+): Promise<{ valid: boolean; timeStep?: number }> {
   if (!/^\d{6}$/.test(token)) {
-    return false;
+    return { valid: false };
   }
 
   const result = await verify({
@@ -37,5 +37,23 @@ export async function verifyMFACode(
     token,
   });
 
+  if (!result.valid) {
+    return { valid: false };
+  }
+
+  const timeStep = Math.floor(Date.now() / 30000) + result.delta;
+
+  return {
+    valid: true,
+    timeStep,
+  };
+}
+
+// Keep the existing function for MFA setup compatibility.
+export async function verifyMFACode(
+  secret: string,
+  token: string,
+): Promise<boolean> {
+  const result = await verifyMFACodeWithStep(secret, token);
   return result.valid;
 }
