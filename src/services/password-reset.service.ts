@@ -24,6 +24,7 @@ export class PasswordResetError extends Error {
 export async function requestPasswordReset(email: string): Promise<void> {
   const normalizedEmail = email.trim().toLowerCase();
 
+  // Check for a completed user first.
   const user = await prisma.user.findUnique({
     where: { email: normalizedEmail },
     select: {
@@ -34,9 +35,41 @@ export async function requestPasswordReset(email: string): Promise<void> {
     },
   });
 
-  // Do not reveal whether an account exists.
-  if (!user || !user.emailVerifiedAt || user.accountStatus !== "ACTIVE") {
-    return;
+  let ownerFilter: {
+    userId?: string;
+    pendingRegistrationId?: string;
+  };
+
+  let recipientEmail: string;
+
+  if (user) {
+    if (!user.emailVerifiedAt || user.accountStatus !== "ACTIVE") {
+      return;
+    }
+
+    ownerFilter = { userId: user.id };
+    recipientEmail = user.email;
+  } else {
+    // If no completed user exists, check pending registration.
+    const pendingRegistration = await prisma.pendingRegistration.findUnique({
+      where: { email: normalizedEmail },
+      select: {
+        id: true,
+        email: true,
+        expiresAt: true,
+      },
+    });
+
+    // Do not reveal whether an account exists.
+    if (!pendingRegistration || pendingRegistration.expiresAt <= new Date()) {
+      return;
+    }
+
+    ownerFilter = {
+      pendingRegistrationId: pendingRegistration.id,
+    };
+
+    recipientEmail = pendingRegistration.email;
   }
 
   // Limit reset requests to three per hour per account.
@@ -44,7 +77,7 @@ export async function requestPasswordReset(email: string): Promise<void> {
 
   const recentRequests = await prisma.passwordReset.count({
     where: {
-      userId: user.id,
+      ...ownerFilter,
       createdAt: { gte: oneHourAgo },
     },
   });
@@ -64,7 +97,7 @@ export async function requestPasswordReset(email: string): Promise<void> {
   // Invalidate previous unused reset links.
   await prisma.passwordReset.updateMany({
     where: {
-      userId: user.id,
+      ...ownerFilter,
       usedAt: null,
     },
     data: {
@@ -75,7 +108,7 @@ export async function requestPasswordReset(email: string): Promise<void> {
   // Store only the token hash in the database.
   const resetRequest = await prisma.passwordReset.create({
     data: {
-      userId: user.id,
+      ...ownerFilter,
       tokenHash,
       expiresAt,
     },
@@ -95,7 +128,7 @@ export async function requestPasswordReset(email: string): Promise<void> {
   const resetUrl = `${appUrl.replace(/\/$/, "")}/reset-password?token=${encodeURIComponent(token)}`;
 
   try {
-    await sendPasswordResetEmail(user.email, resetUrl);
+    await sendPasswordResetEmail(recipientEmail, resetUrl);
   } catch (error) {
     // Invalidate the token if email delivery fails.
     await prisma.passwordReset.update({
@@ -107,7 +140,7 @@ export async function requestPasswordReset(email: string): Promise<void> {
   }
 }
 
-// STEP 2: Reset the user's password.
+// STEP 2: Reset the password.
 export async function resetPassword(
   token: string,
   newPassword: string,
@@ -129,7 +162,7 @@ export async function resetPassword(
 
   const tokenHash = hashResetToken(token);
 
-  // Find the reset request.
+  // Find the reset request and its possible owner.
   const resetRequest = await prisma.passwordReset.findUnique({
     where: { tokenHash },
     include: {
@@ -141,37 +174,139 @@ export async function resetPassword(
           accountStatus: true,
         },
       },
+      pendingRegistration: {
+        select: {
+          id: true,
+          passwordHash: true,
+          emailVerifiedAt: true,
+          expiresAt: true,
+        },
+      },
     },
   });
 
   const now = new Date();
 
-  if (
-    !resetRequest ||
-    resetRequest.usedAt ||
-    resetRequest.expiresAt <= now ||
-    !resetRequest.user.emailVerifiedAt ||
-    resetRequest.user.accountStatus !== "ACTIVE"
-  ) {
+  if (!resetRequest || resetRequest.usedAt || resetRequest.expiresAt <= now) {
     throw new PasswordResetError("Invalid or expired password reset link.");
   }
 
-  const userId = resetRequest.user.id;
+  // Ensure exactly one account owns the reset request.
+  const user = resetRequest.user;
+  const pendingRegistration = resetRequest.pendingRegistration;
 
-  // Prevent reuse of the current or five previous passwords.
-  const passwordReused = await isPasswordReused(userId, newPassword);
-
-  if (passwordReused) {
-    throw new PasswordResetError(
-      "You cannot reuse your current or five previous passwords.",
-    );
+  if (Boolean(user) === Boolean(pendingRegistration)) {
+    throw new PasswordResetError("Invalid or expired password reset link.");
   }
 
   // Hash the new password using Argon2id.
   const newPasswordHash = await hashPassword(newPassword);
-  const previousPasswordHash = resetRequest.user.passwordHash;
 
-  // Update everything in one database transaction.
+  // BRANCH 1: Completed user account.
+  if (user) {
+    if (!user.emailVerifiedAt || user.accountStatus !== "ACTIVE") {
+      throw new PasswordResetError("Invalid or expired password reset link.");
+    }
+
+    // Prevent reuse of the current or five previous passwords.
+    const passwordReused = await isPasswordReused(user.id, newPassword);
+
+    if (passwordReused) {
+      throw new PasswordResetError(
+        "You cannot reuse your current or five previous passwords.",
+      );
+    }
+
+    const previousPasswordHash = user.passwordHash;
+
+    await prisma.$transaction(async (tx) => {
+      // Atomically consume the reset token.
+      const claimedToken = await tx.passwordReset.updateMany({
+        where: {
+          id: resetRequest.id,
+          usedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        data: {
+          usedAt: new Date(),
+        },
+      });
+
+      if (claimedToken.count !== 1) {
+        throw new PasswordResetError(
+          "This reset link has already been used or has expired.",
+        );
+      }
+
+      // Save the previous password hash.
+      await tx.passwordHistory.create({
+        data: {
+          userId: user.id,
+          passwordHash: previousPasswordHash,
+        },
+      });
+
+      // Keep only the five most recent previous password hashes.
+      const oldHistory = await tx.passwordHistory.findMany({
+        where: { userId: user.id },
+        orderBy: { createdAt: "desc" },
+        skip: 5,
+        select: { id: true },
+      });
+
+      if (oldHistory.length > 0) {
+        await tx.passwordHistory.deleteMany({
+          where: {
+            id: { in: oldHistory.map((item) => item.id) },
+          },
+        });
+      }
+
+      // Update the user's password.
+      await tx.user.update({
+        where: { id: user.id },
+        data: {
+          passwordHash: newPasswordHash,
+          passwordChangedAt: new Date(),
+        },
+      });
+
+      // Revoke all existing sessions.
+      await tx.session.updateMany({
+        where: {
+          userId: user.id,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: new Date(),
+        },
+      });
+
+      // Invalidate any other outstanding reset links.
+      await tx.passwordReset.updateMany({
+        where: {
+          userId: user.id,
+          usedAt: null,
+        },
+        data: {
+          usedAt: new Date(),
+        },
+      });
+    });
+
+    return;
+  }
+
+  // BRANCH 2: Pending registration.
+  if (!pendingRegistration) {
+    throw new PasswordResetError("Invalid or expired password reset link.");
+  }
+
+  if (pendingRegistration.expiresAt <= now) {
+    throw new PasswordResetError("Invalid or expired password reset link.");
+  }
+
+  // Update the temporary registration without creating a User or session.
   await prisma.$transaction(async (tx) => {
     // Atomically consume the reset token.
     const claimedToken = await tx.passwordReset.updateMany({
@@ -191,55 +326,28 @@ export async function resetPassword(
       );
     }
 
-    // Save the previous password hash.
-    await tx.passwordHistory.create({
-      data: {
-        userId,
-        passwordHash: previousPasswordHash,
+    // Update only the password and email verification status.
+    const updatedRegistration = await tx.pendingRegistration.updateMany({
+      where: {
+        id: pendingRegistration.id,
+        expiresAt: { gt: new Date() },
       },
-    });
-
-    // Keep only the five most recent previous password hashes.
-    const oldHistory = await tx.passwordHistory.findMany({
-      where: { userId },
-      orderBy: { createdAt: "desc" },
-      skip: 5,
-      select: { id: true },
-    });
-
-    if (oldHistory.length > 0) {
-      await tx.passwordHistory.deleteMany({
-        where: {
-          id: { in: oldHistory.map((item) => item.id) },
-        },
-      });
-    }
-
-    // Update the user's password.
-    // Update the user's password and password change timestamp.
-    await tx.user.update({
-      where: { id: userId },
       data: {
         passwordHash: newPasswordHash,
-        passwordChangedAt: now,
+        emailVerifiedAt: pendingRegistration.emailVerifiedAt ?? new Date(),
       },
     });
 
-    // Revoke all existing sessions.
-    await tx.session.updateMany({
-      where: {
-        userId,
-        revokedAt: null,
-      },
-      data: {
-        revokedAt: new Date(),
-      },
-    });
+    if (updatedRegistration.count !== 1) {
+      throw new PasswordResetError(
+        "This registration has expired. Please register again.",
+      );
+    }
 
     // Invalidate any other outstanding reset links.
     await tx.passwordReset.updateMany({
       where: {
-        userId,
+        pendingRegistrationId: pendingRegistration.id,
         usedAt: null,
       },
       data: {

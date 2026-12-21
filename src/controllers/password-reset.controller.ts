@@ -42,12 +42,11 @@ export async function requestPasswordResetController(request: Request) {
   } catch (error) {
     console.error("Password reset request error:", error);
 
-    return NextResponse.json(
-      {
-        message: "Unable to process your request. Please try again later.",
-      },
-      { status: 500 },
-    );
+    // Keep the response identical to prevent account enumeration.
+    return NextResponse.json({
+      message:
+        "If an eligible account exists with this email, a password reset link will be sent.",
+    });
   }
 }
 
