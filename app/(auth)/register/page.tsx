@@ -4,7 +4,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import ImageCaptcha from "@/components/captcha/ImageCaptcha";
-import { evaluatePasswordStrength } from "@/lib/security/password-strength";
+import {
+  evaluatePasswordStrength,
+  getPasswordStrengthColors,
+} from "@/lib/security/password-strength";
 
 type RegistrationResponse = {
   message?: string;
@@ -17,6 +20,42 @@ type RegistrationResponse = {
   };
   details?: Record<string, string[]>;
 };
+
+function EyeIcon({ visible }: { visible: boolean }) {
+  return visible ? (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-5 w-5"
+      aria-hidden="true"
+    >
+      <path d="M3 3l18 18" />
+      <path d="M10.6 10.6a2 2 0 002.8 2.8" />
+      <path d="M9.9 5.2A10.8 10.8 0 0112 5c5 0 8.3 4.2 9.5 7-.5 1.2-1.4 2.5-2.6 3.6" />
+      <path d="M6.2 6.2C4.3 7.4 3 9.3 2.5 12c1.2 2.8 4.5 7 9.5 7 1 0 2-.2 2.9-.5" />
+    </svg>
+  ) : (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-5 w-5"
+      aria-hidden="true"
+    >
+      <path d="M2.5 12s3.3-7 9.5-7 9.5 7 9.5 7-3.3 7-9.5 7-9.5-7-9.5-7z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -39,6 +78,7 @@ export default function RegisterPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const strength = evaluatePasswordStrength(password);
+  const strengthColors = getPasswordStrengthColors(strength.score);
 
   const requirements = [
     { label: "At least 12 characters", passed: password.length >= 12 },
@@ -61,18 +101,8 @@ export default function RegisterPage() {
   const passwordsDoNotMatch =
     confirmPassword.length > 0 && password !== confirmPassword;
 
-  const strengthColor =
-    strength.score <= 1
-      ? "bg-red-500"
-      : strength.score <= 3
-        ? "bg-yellow-500"
-        : strength.score === 4
-          ? "bg-blue-500"
-          : "bg-green-600";
-
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-
     setError("");
 
     if (!passwordMeetsRequirements) {
@@ -157,7 +187,7 @@ export default function RegisterPage() {
   return (
     <main className="min-h-screen bg-slate-50 lg:grid lg:grid-cols-2">
       {/* Left information panel */}
-      <section className="relative flex flex-col justify-center overflow-hidden bg-[#102B50] px-8 py-12 text-white sm:px-14 lg:min-h-screen lg:px-16">
+      <section className="relative flex flex-col justify-start overflow-hidden bg-[#102B50] px-8 py-12 text-white sm:px-14 lg:min-h-screen lg:px-16">
         <Link
           href="/"
           className="absolute left-8 top-8 flex items-center gap-2 sm:left-14 lg:left-16"
@@ -168,7 +198,7 @@ export default function RegisterPage() {
           <span className="text-xl font-bold">AuthGuard</span>
         </Link>
 
-        <div className="relative mx-auto max-w-lg">
+        <div className="relative mx-auto mt-16 max-w-lg">
           <p className="text-sm font-semibold uppercase tracking-widest text-blue-300">
             Secure authentication
           </p>
@@ -183,13 +213,13 @@ export default function RegisterPage() {
             keep your information secure.
           </p>
 
-          <div className="my-10 flex justify-center">
-            <div className="flex h-48 w-48 items-center justify-center rounded-full border border-blue-400/30 bg-blue-400/10">
+          <div className="my-8 flex justify-center">
+            <div className="flex h-44 w-44 items-center justify-center rounded-full border border-blue-400/30 bg-blue-400/10">
               <span className="text-8xl">🛡️</span>
             </div>
           </div>
 
-          <div className="space-y-5">
+          <div className="space-y-4">
             {[
               ["Strong password protection", "Argon2id password hashing"],
               ["Human verification", "Image-selection CAPTCHA"],
@@ -212,18 +242,38 @@ export default function RegisterPage() {
           </div>
         </div>
 
-        <p className="mt-12 text-xs text-blue-300">
+        <p className="mt-8 text-xs text-blue-300">
           Built with security in mind.
         </p>
       </section>
 
       {/* Right registration panel */}
-      <section className="flex items-center justify-center px-5 py-10 sm:px-10 lg:min-h-screen lg:px-12">
+      <section className="flex items-center justify-center px-5 py-8 sm:px-10 lg:min-h-screen lg:px-12">
         <div className="w-full max-w-2xl">
-          <div className="mb-7">
-            <p className="text-sm font-semibold text-blue-600">GET STARTED</p>
+          {/* Back to home */}
+          <Link
+            href="/"
+            className="mb-5 inline-flex items-center gap-2 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 transition hover:border-blue-200 hover:bg-blue-100"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="h-4 w-4"
+              aria-hidden="true"
+            >
+              <path d="M19 12H5" />
+              <path d="m12 19-7-7 7-7" />
+            </svg>
+            Back to Home
+          </Link>
 
-            <h2 className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
+          <div className="mb-5">
+            <h2 className="text-3xl font-bold tracking-tight text-slate-900">
               Create your account
             </h2>
 
@@ -232,9 +282,9 @@ export default function RegisterPage() {
             </p>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              {/* Username */}
+          <form onSubmit={handleSubmit} className="space-y-3">
+            {/* Username and email */}
+            <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label
                   htmlFor="username"
@@ -257,7 +307,6 @@ export default function RegisterPage() {
                 />
               </div>
 
-              {/* Email */}
               <div>
                 <label
                   htmlFor="email"
@@ -280,7 +329,8 @@ export default function RegisterPage() {
               </div>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
+            {/* Password and confirm password */}
+            <div className="grid gap-3 sm:grid-cols-2">
               {/* Password */}
               <div>
                 <label
@@ -306,22 +356,23 @@ export default function RegisterPage() {
 
                   <button
                     type="button"
-                    onClick={() => setShowPassword(!showPassword)}
+                    onClick={() => setShowPassword((current) => !current)}
                     aria-label={
                       showPassword ? "Hide password" : "Show password"
                     }
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-blue-600"
+                    aria-pressed={showPassword}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 rounded text-slate-500 transition hover:text-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-300"
                   >
-                    {showPassword ? "Hide" : "Show"}
+                    <EyeIcon visible={showPassword} />
                   </button>
                 </div>
 
                 {/* Password strength */}
                 {password.length > 0 && (
-                  <div className="mt-3 space-y-2">
+                  <div className="mt-2.5 space-y-2">
                     <div className="flex justify-between text-xs">
                       <span className="text-slate-500">Password strength</span>
-                      <span className="font-semibold text-slate-700">
+                      <span className={`font-semibold ${strengthColors.text}`}>
                         {strength.label}
                       </span>
                     </div>
@@ -332,26 +383,28 @@ export default function RegisterPage() {
                           key={level}
                           className={`h-1.5 flex-1 rounded-full transition-colors ${
                             strength.score >= level
-                              ? strengthColor
+                              ? strengthColors.bar
                               : "bg-slate-200"
                           }`}
                         />
                       ))}
                     </div>
 
-                    {/* Requirements checklist */}
-                    <div className="space-y-1.5 pt-1">
+                    {/* Two-column requirements */}
+                    <div className="grid grid-flow-col grid-rows-3 grid-cols-2 gap-x-2 gap-y-1.5 pt-1">
                       {requirements.map((requirement) => (
                         <p
                           key={requirement.label}
-                          className={`flex items-center gap-2 text-xs ${
+                          className={`flex items-start gap-1.5 text-xs ${
                             requirement.passed
                               ? "text-green-700"
                               : "text-slate-500"
                           }`}
                         >
-                          <span>{requirement.passed ? "✓" : "○"}</span>
-                          {requirement.label}
+                          <span className="shrink-0">
+                            {requirement.passed ? "✓" : "○"}
+                          </span>
+                          <span>{requirement.label}</span>
                         </p>
                       ))}
                     </div>
@@ -396,15 +449,18 @@ export default function RegisterPage() {
 
                   <button
                     type="button"
-                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                    onClick={() =>
+                      setShowConfirmPassword((current) => !current)
+                    }
                     aria-label={
                       showConfirmPassword
                         ? "Hide confirm password"
                         : "Show confirm password"
                     }
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-blue-600"
+                    aria-pressed={showConfirmPassword}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 rounded text-slate-500 transition hover:text-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-300"
                   >
-                    {showConfirmPassword ? "Hide" : "Show"}
+                    <EyeIcon visible={showConfirmPassword} />
                   </button>
                 </div>
 
@@ -423,7 +479,7 @@ export default function RegisterPage() {
             </div>
 
             {/* Image CAPTCHA */}
-            <div className="border-t border-slate-200 pt-4">
+            <div className="border-t border-slate-200 pt-3">
               <ImageCaptcha
                 key={captchaKey}
                 disabled={isSubmitting}
@@ -434,7 +490,7 @@ export default function RegisterPage() {
               />
 
               {captchaSelection && (
-                <p className="mt-2 text-xs font-medium text-blue-700">
+                <p className="mt-1.5 text-xs font-medium text-blue-700">
                   CAPTCHA selection received.
                 </p>
               )}
@@ -465,7 +521,7 @@ export default function RegisterPage() {
             </button>
           </form>
 
-          <p className="mt-5 text-center text-sm text-slate-600">
+          <p className="mt-4 text-center text-sm text-slate-600">
             Already have an account?{" "}
             <Link
               href="/login"
@@ -475,7 +531,7 @@ export default function RegisterPage() {
             </Link>
           </p>
 
-          <p className="mt-5 text-center text-xs text-slate-400">
+          <p className="mt-3 text-center text-xs text-slate-400">
             Your security and privacy matter to us.
           </p>
         </div>

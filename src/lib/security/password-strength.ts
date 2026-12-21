@@ -48,3 +48,25 @@ export function evaluatePasswordStrength(password: string): PasswordStrength {
       .map((check) => check.message),
   };
 }
+
+// Shared password strength colours across AuthGuard.
+export function getPasswordStrengthColors(score: number) {
+  if (score <= 2) {
+    return {
+      bar: "bg-red-500",
+      text: "text-red-600",
+    };
+  }
+
+  if (score <= 4) {
+    return {
+      bar: "bg-amber-500",
+      text: "text-amber-600",
+    };
+  }
+
+  return {
+    bar: "bg-green-500",
+    text: "text-green-600",
+  };
+}

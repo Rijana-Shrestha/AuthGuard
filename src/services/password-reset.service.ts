@@ -216,10 +216,12 @@ export async function resetPassword(
     }
 
     // Update the user's password.
+    // Update the user's password and password change timestamp.
     await tx.user.update({
       where: { id: userId },
       data: {
         passwordHash: newPasswordHash,
+        passwordChangedAt: now,
       },
     });
 

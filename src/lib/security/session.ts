@@ -51,6 +51,7 @@ export async function getSession(token: string) {
           emailVerifiedAt: true,
           mfaEnabled: true,
           accountStatus: true,
+          passwordChangedAt: true,
         },
       },
     },
